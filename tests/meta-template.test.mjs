@@ -104,3 +104,19 @@ test('India national formats normalize consistently and explicit international n
     assert.equal(validCampaignPhone(normalizeCampaignPhone(source)), false);
   }
 });
+
+test('uploaded headers use the Meta media ID without requiring a public URL', async () => {
+  const file = new File(['poster'], 'poster.png', { type: 'image/png' });
+  const client = createMetaClient({ ...config, phoneNumberId: '123456789' }, async (url, init) => {
+    assert.match(url, /\/123456789\/media$/);
+    assert.equal(init.headers.Authorization, 'Bearer test-only-access');
+    assert.equal(init.body.get('messaging_product'), 'whatsapp');
+    assert.equal(init.body.get('file').name, 'poster.png');
+    return Response.json({ id: '1234567890' });
+  });
+  const id = await client.uploadImage(file);
+  assert.deepEqual(buildTemplateComponents(imageTemplate, { headerMediaId: id })[0],
+    { type: 'header', parameters: [{ type: 'image', image: { id: '1234567890' } }] });
+  assert.throws(() => buildTemplateComponents(imageTemplate, { headerMediaId: id, headerImageUrl: image }), /either/);
+  assert.throws(() => buildTemplateComponents(imageTemplate, { headerMediaId: 'invalid' }), /Invalid uploaded image/);
+});
