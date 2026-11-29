@@ -6,6 +6,7 @@ function client() {
     apiVersion: process.env.META_GRAPH_API_VERSION });
 }
 
+export function uploadWhatsAppImage(file: File) { return client().uploadImage(file); }
 export function getApprovedWhatsAppTemplates() { return client().templates(); }
 export function sendWhatsAppTemplate(phone: string, templateName: string, templateLanguage: string, components: TemplateComponent[] = []) {
   return client().template(phone, templateName, templateLanguage, components);
