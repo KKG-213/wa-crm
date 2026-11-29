@@ -35,6 +35,9 @@ export function CampaignSender() {
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [result, setResult] = useState<{ campaign_id: string; queued: number; sent: number; failed: number; skipped: number; first_error?: string } | null>(null);
   const requestRef = useRef<{ payload: string; key: string } | null>(null);
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState("");
+  const uploadedImage = useRef<{ file: File; id: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const { register, handleSubmit, watch, setValue, reset, formState: { errors } } = useForm<FormData>({
@@ -45,6 +48,7 @@ export function CampaignSender() {
   const templateName = watch("template_name");
   const templateLanguage = watch("template_language");
   const headerImageUrl = watch("header_image_url");
+  const bodyValues = watch("body_values");
   const selectedTemplate = templates.find((template) => template.name === templateName && template.language === templateLanguage);
   let requirements = { headerFormat: "NONE", headerCount: 0, bodyCount: 0 };
   let templateError = "";
@@ -75,10 +79,20 @@ export function CampaignSender() {
     if (open) fetchTemplates();
   }, [open]);
 
-  const handleFile = (file: File) => {
-    if (!file) return;
+  useEffect(() => {
+    if (!imageFile) {
+      setImagePreview("");
+      return;
+    }
+    const url = URL.createObjectURL(imageFile);
+    setImagePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [imageFile]);
 
-    if (file.name.endsWith(".csv")) {
+  const handleFile = (file: File) => {
+    if (!file || sending) return;
+
+    if (file.name.toLowerCase().endsWith(".csv")) {
       Papa.parse(file, {
         header: true,
         complete: (result) => {
@@ -104,7 +118,7 @@ export function CampaignSender() {
     return rows
       .map((row) => {
         const phone = String(row.phone ?? row.Phone ?? row.PHONE ?? row.mobile ?? row.Mobile ?? "");
-        const name = String(row.name ?? row.Name ?? row.NAME ?? "").trim();
+        const name = String(row.name ?? row.Name ?? row.NAME ?? row.store_name ?? "").trim();
         const email = String(row.email ?? row.Email ?? "").trim();
         return {
           phone: parsePhoneFromExcel(phone),
@@ -121,19 +135,29 @@ export function CampaignSender() {
       return;
     }
     if (!selectedTemplate) { toast.error("Select an approved template and language."); return; }
-    try {
-      buildTemplateComponents(selectedTemplate, { headerImageUrl: data.header_image_url,
-        headerValues: data.header_values, bodyValues: data.body_values });
-    } catch (error) { toast.error(error instanceof Error ? error.message : "Check template fields"); return; }
-    if (step === "form") {
-      setStep("preview");
-      return;
-    }
-
     setSending(true);
     try {
+      let mediaId: string | undefined;
+      if (imageFile) {
+        if (uploadedImage.current?.file !== imageFile) {
+          const upload = new window.FormData();
+          upload.set("file", imageFile);
+          const response = await fetch("/api/campaigns/media", { method: "POST", body: upload });
+          const result = await response.json();
+          if (!response.ok || typeof result.id !== "string") throw new Error(result.error ?? "Image upload failed.");
+          uploadedImage.current = { file: imageFile, id: result.id };
+        }
+        mediaId = uploadedImage.current.id;
+      }
+      buildTemplateComponents(selectedTemplate, { headerImageUrl: mediaId ? undefined : data.header_image_url,
+        headerMediaId: mediaId, headerValues: data.header_values, bodyValues: data.body_values });
+      if (step === "form") {
+        setStep("preview");
+        return;
+      }
+
       const fields = { campaign_name: data.campaign_name, template_name: data.template_name, template_language: data.template_language,
-        header_image_url: data.header_image_url, header_values: data.header_values, body_values: data.body_values, contacts };
+        header_image_url: mediaId ? undefined : data.header_image_url, header_media_id: mediaId, header_values: data.header_values, body_values: data.body_values, contacts };
       const signature = JSON.stringify(fields);
       if (requestRef.current?.payload !== signature) requestRef.current = { payload: signature, key: crypto.randomUUID() };
       const res = await fetch("/api/campaigns", {
@@ -159,7 +183,10 @@ export function CampaignSender() {
   };
 
   const handleClose = () => {
+    if (sending) return;
     setOpen(false);
+    setImageFile(null);
+    uploadedImage.current = null;
     requestRef.current = null;
     reset();
     setContacts([]);
@@ -212,7 +239,7 @@ export function CampaignSender() {
                 <input type="hidden" {...register("template_name")} />
                 <input type="hidden" {...register("template_language")} />
                 {step === "form" && (
-                  <>
+                  <fieldset disabled={sending} className="space-y-5">
                     {/* Campaign Name */}
                     <div className="space-y-1.5">
                       <label className="text-sm font-medium text-foreground">Campaign Name</label>
@@ -252,8 +279,9 @@ export function CampaignSender() {
                             setValue("template_name", t?.name ?? "", { shouldValidate: true });
                             setValue("template_language", t?.language ?? "");
                             setValue("header_values", []); setValue("body_values", []);
-                            setValue("header_image_url", t?.name === "web_design_request" && t.components.some((c) => c.type === "HEADER" && c.format === "IMAGE")
-                              ? `${window.location.origin}/whatsapp/web_design_request.png` : "");
+                            setValue("header_image_url", "");
+                            setImageFile(null);
+                            uploadedImage.current = null;
                           }}
                           className="w-full px-3 py-2.5 bg-background border border-input rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-ring"
                         >
@@ -269,11 +297,30 @@ export function CampaignSender() {
                     </div>
 
                     {templateError && <p className="text-sm text-destructive">{templateError}</p>}
+                    {selectedTemplate && requirements.bodyCount === 0 && <p className="text-xs text-muted-foreground">This approved template has fixed message text. Choose an approved template with body variables to enter campaign text.</p>}
                     {requirements.headerCount + requirements.bodyCount > 0 && <p className="text-xs text-muted-foreground">These variable values are used for every contact in this campaign.</p>}
                     {requirements.headerFormat === "IMAGE" && (
                       <div className="space-y-1.5">
-                        <label htmlFor="header-image" className="text-sm font-medium text-foreground">Header image URL</label>
-                        <input id="header-image" type="url" {...register("header_image_url")}
+                        <label htmlFor="header-image-file" className="block text-sm font-medium text-foreground">Upload header image</label>
+                        <input id="header-image-file" type="file" accept="image/png,image/jpeg" disabled={sending}
+                          className="block w-full text-sm"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            event.target.value = "";
+                            if (!file) return;
+                            if (!["image/png", "image/jpeg"].includes(file.type) || !file.size || file.size > 4 * 1024 * 1024) {
+                              toast.error("Choose a PNG or JPEG file under 4 MB.");
+                              return;
+                            }
+                            setImageFile(file);
+                            setValue("header_image_url", "");
+                          }} />
+                        {imageFile && <div className="flex items-center gap-2 text-xs">
+                          <span>{imageFile.name}</span>
+                          <button type="button" disabled={sending} onClick={() => setImageFile(null)} className="underline">Remove</button>
+                        </div>}
+                        <label htmlFor="header-image" className="text-sm font-medium text-foreground">Or use a header image URL</label>
+                        <input id="header-image" type="url" disabled={!!imageFile || sending} {...register("header_image_url")}
                           placeholder="https://your-site.com/poster.png"
                           className="w-full px-3 py-2.5 bg-background border border-input rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-ring" />
                         <p className="text-xs text-muted-foreground">Use a PNG or JPEG that opens without signing in. This image will be sent with your template.</p>
@@ -283,8 +330,13 @@ export function CampaignSender() {
                       Array.from({ length: count }, (_, index) => (
                         <div key={`${field}-${index}`} className="space-y-1.5">
                           <label htmlFor={`${field}-${index}`} className="text-sm font-medium text-foreground">{label} variable {`{{${index + 1}}}`}</label>
-                          <input id={`${field}-${index}`} {...register(`${field}.${index}`)}
-                            className="w-full px-3 py-2.5 bg-background border border-input rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-ring" />
+                          {field === "body_values" ? (
+                            <textarea id={`${field}-${index}`} {...register(`${field}.${index}`)}
+                              rows={3} maxLength={1024} className="w-full px-3 py-2.5 bg-background border border-input rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-ring" />
+                          ) : (
+                            <input id={`${field}-${index}`} {...register(`${field}.${index}`)}
+                              className="w-full px-3 py-2.5 bg-background border border-input rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-ring" />
+                          )}
                         </div>
                       ))) }
 
@@ -326,18 +378,23 @@ export function CampaignSender() {
                       />
                     </div>
 
-                  </>
+                  </fieldset>
                 )}
 
                 {step === "preview" && (
                   <div className="space-y-4">
-                    {requirements.headerFormat === "IMAGE" && headerImageUrl && (
+                    {requirements.headerFormat === "IMAGE" && (imagePreview || headerImageUrl) && (
                       <div className="space-y-2">
                         <p className="text-sm font-medium">Header image</p>
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={headerImageUrl} alt="Campaign header preview" className="w-full max-h-64 object-contain rounded-xl border border-border" />
+                        <img src={imagePreview || headerImageUrl} alt="Campaign header preview" className="w-full max-h-64 object-contain rounded-xl border border-border" />
                       </div>
                     )}
+                    <p className="whitespace-pre-wrap break-words rounded-xl bg-muted/40 p-4 text-sm">
+                      {selectedTemplate?.components.find((component) => component.type === "BODY")?.text?.replace(
+                        /\{\{\s*(\d+)\s*\}\}/g, (match, index) => bodyValues?.[Number(index) - 1]?.trim() ?? match
+                      )}
+                    </p>
                     <div className="bg-muted/40 rounded-xl p-4 space-y-2">
                       <div className="flex justify-between text-sm">
                         <span className="text-muted-foreground">Template</span>
@@ -380,6 +437,7 @@ export function CampaignSender() {
                   {step === "preview" && (
                     <button
                       type="button"
+                      disabled={sending}
                       onClick={() => setStep("form")}
                       className="flex-1 py-2.5 border border-border rounded-xl text-sm font-medium text-foreground hover:bg-muted transition-all"
                     >
