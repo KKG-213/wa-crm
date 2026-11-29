@@ -10,6 +10,7 @@ const payloadSchema = z.object({
   request_key: z.string().uuid(),
   campaign_name: z.string().trim().min(2).max(200), template_name: z.string().min(1).max(512),
   template_language: z.string().min(1).max(32), header_image_url: z.string().max(4096).optional(),
+  header_media_id: z.string().regex(/^\d{6,32}$/).optional(),
   header_values: z.array(z.string().max(1024)).max(20).optional(),
   body_values: z.array(z.string().max(1024)).max(20).optional(),
   contacts: z.array(z.object({ phone: z.string().max(100), name: z.string().max(300).optional(),
@@ -37,7 +38,7 @@ export async function POST(req: NextRequest) {
     if (!template) return NextResponse.json({ error: "This approved template/language was not found. Refresh templates and select it again." }, { status: 400 });
     let components;
     try {
-      components = buildTemplateComponents(template, { headerImageUrl: body.header_image_url,
+      components = buildTemplateComponents(template, { headerImageUrl: body.header_image_url, headerMediaId: body.header_media_id,
         headerValues: body.header_values, bodyValues: body.body_values });
     } catch (error) {
       return NextResponse.json({ error: error instanceof Error ? error.message : "Check template parameters" }, { status: 400 });
