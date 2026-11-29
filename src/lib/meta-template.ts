@@ -11,8 +11,8 @@ export const templateDefinitionSchema = z.object({
 
 export type TemplateDefinition = Pick<z.infer<typeof templateDefinitionSchema>, "name" | "language" | "status" | "components" | "parameter_format">;
 export type TemplateComponent = { type: string; sub_type?: string; index?: string;
-  parameters: Array<{ type: string; text?: string; payload?: string; image?: { link: string } }> };
-export type TemplateInputs = { headerImageUrl?: string; headerValues?: string[]; bodyValues?: string[] };
+  parameters: Array<{ type: string; text?: string; payload?: string; image?: { link: string } | { id: string } }> };
+export type TemplateInputs = { headerImageUrl?: string; headerMediaId?: string; headerValues?: string[]; bodyValues?: string[] };
 
 function variableCount(text = ""): number {
   const keys = [...text.matchAll(/\{\{([^{}]+)\}\}/g)].map((match) => match[1].trim());
@@ -66,9 +66,13 @@ export function buildTemplateComponents(template: TemplateDefinition, input: Tem
   const header = textParameters(input.headerValues, headerCount, "header");
   const body = textParameters(input.bodyValues, bodyCount, "body");
   if (headerFormat === "IMAGE") {
-    if (!input.headerImageUrl?.trim()) throw new Error("This template requires a header image. Add its public HTTPS image URL.");
-    components.push({ type: "header", parameters: [{ type: "image", image: { link: publicImageUrl(input.headerImageUrl) } }] });
-  } else if (input.headerImageUrl?.trim()) throw new Error("This template does not have an image header.");
+    const link = input.headerImageUrl?.trim();
+    const id = input.headerMediaId;
+    if (!id && !link) throw new Error("This template requires a header image. Upload a file or use a public HTTPS image URL.");
+    if (id && link) throw new Error("Choose either an uploaded image or a URL.");
+    if (id && !/^\d{6,32}$/.test(id)) throw new Error("Invalid uploaded image.");
+    components.push({ type: "header", parameters: [{ type: "image", image: id ? { id } : { link: publicImageUrl(link!) } }] });
+  } else if (input.headerImageUrl?.trim() || input.headerMediaId) throw new Error("This template does not have an image header.");
   if (header.length) components.push({ type: "header", parameters: header });
   if (body.length) components.push({ type: "body", parameters: body });
   for (const component of template.components) if (component.type === "BUTTONS") {
@@ -111,6 +115,20 @@ export function createMetaClient(config: { accessToken?: string; phoneNumberId?:
     } catch { return { ok: false, wamid: null, error: "Unable to confirm Meta accepted this message. Check the campaign log before retrying.", uncertain: true }; }
   }
   return {
+    async uploadImage(file: File) {
+      if (!config.phoneNumberId || !/^\d{6,32}$/.test(config.phoneNumberId)) throw new Error("Meta sender is not configured.");
+      const form = new FormData();
+      form.set("messaging_product", "whatsapp");
+      form.set("file", file);
+      const response = await transport(`${api}/${config.phoneNumberId}/media`, {
+        method: "POST", headers: { Authorization: headers().Authorization }, body: form,
+        cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(15000),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(graphError(data, response.status));
+      if (typeof data?.id !== "string" || !/^\d{6,32}$/.test(data.id)) throw new Error("Meta did not return an image ID.");
+      return data.id as string;
+    },
     async templates() {
       if (!config.wabaId?.trim()) throw new Error("Meta WhatsApp Business Account ID is not configured");
       const url = new URL(`${api}/${config.wabaId}/message_templates`);
